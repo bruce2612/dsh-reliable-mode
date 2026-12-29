@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "靠谱模式",
+    "description": "Adds the 靠谱模式 (Reliable Mode) agent preset. Start a new chat, choose 靠谱模式, and ask a task: the agent writes runnable code and must obtain a validated receipt with code_delivery_submit, or declare an allowed exemption with code_delivery_waive. The default delivery check re-prompts missing or invalid deliveries up to max_repair_attempts and records unresolved turns. Parameters live under preset-code-delivery → config.plugins → code-delivery-policy; changes apply to new sessions. Standard mode is unchanged. Checks cover receipts and artifacts, not the wording of the final message. Supported languages: Python, JavaScript, TypeScript (no JSX/TSX), and Bash; artifact checks use the local session working directory."
+  }
+}

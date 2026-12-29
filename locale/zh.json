@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "靠谱模式",
+    "description": "新增“靠谱模式”Agent 预设。新建会话并选择“靠谱模式”后，AI 会把任务实现为可运行代码，并通过 code_delivery_submit 获得校验回执，或用 code_delivery_waive 声明允许的豁免。默认交付检查会在缺少或无效交付时最多纠正 max_repair_attempts 次，并记录仍未满足的回合。参数位于 preset-code-delivery → config.plugins → code-delivery-policy，修改后对新会话生效；Standard 模式不受影响。交付检查校验回执与代码文件，不校验最终消息的文字措辞。目前支持 Python、JavaScript、TypeScript（不含 JSX/TSX）和 Bash，且只处理本地会话工作目录。"
+  }
+}

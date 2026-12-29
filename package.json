@@ -1,0 +1,40 @@
+{
+  "name": "dsh-reliable-mode",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "靠谱模式 (Reliable Mode) agent preset with configurable validation, log-backed receipts, and a turn-end delivery check.",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bruce2612/dsh-reliable-mode.git"
+  },
+  "homepage": "https://github.com/bruce2612/dsh-reliable-mode#readme",
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "cordis.patch.yml",
+    "LICENSE",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.en.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
