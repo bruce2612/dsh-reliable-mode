@@ -29,6 +29,34 @@ Data processing, automation scripts, reusable small tools, changes to an existin
 
 > “Reliable” means the delivery process is controllable; it does not prove the code logic is correct. See **Limits** for the exact boundaries.
 
+## Demo: 89 × 66
+
+Ask in 靠谱模式:
+
+> 计算一下89x66
+
+In the recorded session, the agent did not stop at a bare number:
+
+1. It wrote a runnable `multiply.py` that implements the calculation in code.
+2. It ran the code and got `89 × 66 = 5874`.
+3. It called `code_delivery_submit` with entry `multiply.py`, passed the `syntax` check, and received a delivery receipt.
+4. Following the receipt's resolved `full_code` surface, it delivered the complete code as the final answer.
+
+![Reliable Mode computes 89 × 66 with Python code, a run result, and multiply.py](docs/demo-math.png)
+
+Running `/code-policy` then shows the effective settings and this turn's result: one successful delivery receipt, `0/2` delivery-check reminders, entry `multiply.py`, and verification level `syntax`.
+
+![Running /code-policy to inspect the successful receipt and delivery-check status](docs/demo-delivery-check.png)
+
+The point is not that arithmetic requires a program; the demo shows how Reliable Mode makes the workflow controllable:
+
+- **Reproducible delivery**: the answer is runnable code whose inputs can be changed and rerun, not just a one-off number.
+- **Evidence behind the result**: the code is actually run and submitted for validation, leaving an inspectable receipt.
+- **Visible policy**: defaults such as `verify_level: syntax` and `enforcement: gate` are in effect and can be inspected with `/code-policy`.
+- **Traceable process**: receipts and delivery-check status come from the session log, not from the model's verbal claim.
+
+For a quick one-off question such as 89 × 66, a normal chat answer is faster. Reliable Mode is most useful when the task grows complex enough to need a code deliverable and an auditable acceptance record.
+
 ## Installation
 
 Requires DSH `0.4.0-rc.1` (the verified version). There are no third-party npm dependencies and no build step.

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "靠谱模式 (Reliable Mode) agent preset with configurable validation, log-backed receipts, and a turn-end delivery check.",
-  "license": "SEE LICENSE IN LICENSE",
+    "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/bruce2612/dsh-reliable-mode.git"
@@ -28,6 +28,7 @@
     "cordis.patch.yml",
     "LICENSE",
     "locale/*.json",
+    "docs",
     "icon.svg",
     "README.md",
     "README.en.md"
