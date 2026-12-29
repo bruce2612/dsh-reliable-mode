@@ -243,7 +243,9 @@ async function makeHarness(t, configOverrides = {}, options = {}) {
     },
   }
 
-  await apply(ctx, configOverrides)
+  // Existing regression tests exercise the legacy verification flow; the
+  // strict computation contract is covered explicitly below.
+  await apply(ctx, { require_code_computation: false, ...configOverrides })
 
   const push = (event, sessionId = session.id) => {
     const current = states.get(sessionId) ?? definition.init()
@@ -584,5 +586,147 @@ test('missing shell fails syntax verification closed and keeps structure usable'
     /需要 shell 执行器/,
   )
   ctx.get = originalGet
+  assert.equal(h.state.receipts.length, 0)
+})
+
+test('strict computation mode runs parameterized debug cases before issuing a receipt', async (t) => {
+  const h = await makeHarness(t, {
+    require_code_computation: true,
+    language: 'python',
+    verify_level: 'syntax',
+  })
+  h.write('multiply.py', [
+    'import argparse',
+    '',
+    'parser = argparse.ArgumentParser()',
+    'parser.add_argument("--a", type=int, default=89)',
+    'parser.add_argument("--b", type=int, default=66)',
+    'args = parser.parse_args()',
+    'print(f"{args.a} × {args.b} = {args.a * args.b}")',
+    '',
+  ].join('\n'))
+  h.push({ type: 'turn/start', data: { turn: 1 } })
+
+  const args = {
+    form: 'script',
+    entry: 'multiply.py',
+    run: 'python3 multiply.py --a 89 --b 66',
+    parameters: [
+      { name: 'a', default: 89, description: '第一个乘数' },
+      { name: 'b', default: 66, description: '第二个乘数' },
+    ],
+    debug_command: 'python3 multiply.py --a {a} --b {b}',
+    test_cases: [
+      { expect_stdout: '89 × 66 = 5874' },
+      { parameters: { b: 67 }, expect_stdout: '89 × 67 = 5963' },
+    ],
+  }
+
+  const receipt = await h.tools.get('code_delivery_submit').execute(args, h.createExec())
+  assert.equal(receipt.parameterSummary, 'a=89, b=66')
+  assert.equal(receipt.debugCommand, 'python3 multiply.py --a {a} --b {b}')
+  assert.equal(receipt.testCount, 2)
+  assert.match(receipt.message, /parameters=a=89, b=66/)
+  assert.match(receipt.message, /debug_cases_passed=2/)
+  assert.equal(h.approval.requests.length, 1)
+  assert.match(h.approval.requests[0].reason, /共 2 组/)
+  assert.equal(h.state.receipts.length, 0)
+
+  h.recordResult(1, args, receipt)
+  h.closeGate(1)
+  assert.equal(h.steers.length, 0)
+  assert.equal(h.state.receipts.length, 1)
+  assert.equal(h.state.receipts[0].testCount, 2)
+  assert.match(
+    h.commands.get('code-policy').handler({ agent: h.agent }).text,
+    /参数与调试：a=89, b=66；2 组调试用例通过/,
+  )
+})
+
+test('hardcoded default output fails the overridden debug case and gets no receipt', async (t) => {
+  const h = await makeHarness(t, {
+    require_code_computation: true,
+    language: 'python',
+    verify_level: 'syntax',
+  })
+  h.write('hardcoded.py', 'print("89 × 66 = 5874")\n')
+  h.push({ type: 'turn/start', data: { turn: 1 } })
+  const args = {
+    form: 'script',
+    entry: 'hardcoded.py',
+    run: 'python3 hardcoded.py --a 89 --b 66',
+    parameters: [
+      { name: 'a', default: 89 },
+      { name: 'b', default: 66 },
+    ],
+    debug_command: 'python3 hardcoded.py --a {a} --b {b}',
+    test_cases: [
+      { expect_stdout: '89 × 66 = 5874' },
+      { parameters: { b: 67 }, expect_stdout: '89 × 67 = 5963' },
+    ],
+  }
+  await assert.rejects(
+    h.tools.get('code_delivery_submit').execute(args, h.createExec()),
+    /调试用例 2\/2 输出不匹配/,
+  )
+  assert.equal(h.state.receipts.length, 0)
+})
+
+test('strict computation contract rejects missing parameters, incomplete debug commands, and no overrides', async (t) => {
+  const h = await makeHarness(t, {
+    require_code_computation: true,
+    language: 'python',
+    verify_level: 'syntax',
+  })
+  h.push({ type: 'turn/start', data: { turn: 1 } })
+  h.write('main.py', 'print("ok")\n')
+  const submit = h.tools.get('code_delivery_submit')
+  const base = {
+    form: 'script',
+    entry: 'main.py',
+    run: 'python3 main.py --a 89 --b 66',
+    parameters: [
+      { name: 'a', default: 89 },
+      { name: 'b', default: 66 },
+    ],
+    debug_command: 'python3 main.py --a {a} --b {b}',
+    test_cases: [
+      { expect_stdout: 'ok' },
+      { parameters: { b: 67 }, expect_stdout: 'ok' },
+    ],
+  }
+
+  await assert.rejects(
+    submit.execute({ ...base, parameters: [] }, h.createExec()),
+    /parameters 必须是非空数组/,
+  )
+  await assert.rejects(
+    submit.execute({ ...base, debug_command: 'python3 main.py --a {a}' }, h.createExec()),
+    /缺少 \{b\}/,
+  )
+  await assert.rejects(
+    submit.execute({ ...base, debug_command: 'python3 main.py --a {a} --b {b} --c {c}' }, h.createExec()),
+    /未声明的参数占位符 \{c\}/,
+  )
+  await assert.rejects(
+    submit.execute({ ...base, test_cases: [{ expect_stdout: 'ok' }] }, h.createExec()),
+    /至少需要两组用例/,
+  )
+  await assert.rejects(
+    submit.execute({
+      ...base,
+      test_cases: [
+        { expect_stdout: 'ok' },
+        { expect_stdout: 'ok' },
+      ],
+    }, h.createExec()),
+    /至少要有一组覆盖默认参数/,
+  )
+
+  h.approval.outcome = 'rejected'
+  await assert.rejects(
+    h.tools.get('code_delivery_submit').execute(base, h.createExec()),
+    /未获批准（rejected）/,
+  )
   assert.equal(h.state.receipts.length, 0)
 })

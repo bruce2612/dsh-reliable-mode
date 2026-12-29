@@ -57,6 +57,8 @@ The point is not that arithmetic requires a program; the demo shows how Reliable
 
 For a quick one-off question such as 89 × 66, a normal chat answer is faster. Reliable Mode is most useful when the task grows complex enough to need a code deliverable and an auditable acceptance record.
 
+The screenshots above show the v1.0.0 demonstration. Since v1.1.0, the default `require_code_computation: true` policy additionally requires explicit parameters, a parameterized `debug_command`, and at least two executed `test_cases` (one overriding a default). For example, a strict `multiply.py` accepts `--a` and `--b`, uses a `debug_command` of `python3 multiply.py --a {a} --b {b}`, and declares cases `89×66 → 5874` plus `89×67 → 5963`. The plugin runs both cases under approval and rejects a hardcoded `print(5874)`.
+
 ## Installation
 
 Requires DSH `0.4.0-rc.1` (the verified version). There are no third-party npm dependencies and no build step.
@@ -71,7 +73,7 @@ Open DSH's Plugins page, add a local plugin, and choose the cloned `dsh-reliable
 
 Start a **new** session and choose the **靠谱模式** preset. Standard sessions are unchanged. The preset is based on the shipped standard composition with `plan-mode` removed.
 
-For each delivery the agent calls `code_delivery_submit` with a workspace-relative entry file, reproducible `run` command, and optional supporting files. The plugin checks file shape and the configured verification level, then returns a receipt and the resolved final surface:
+For each delivery the agent calls `code_delivery_submit` with a workspace-relative entry file, reproducible `run` command, and optional supporting files. With the default strict computation policy it must also supply `parameters`, a `debug_command` whose `{name}` placeholders forward every parameter, and at least two `test_cases` with expected stdout (one overriding a default). Under one approval the plugin executes all cases and compares actual stdout; only then does it issue a receipt and resolve the final surface:
 
 - `full_code`: show the complete code in the final reply;
 - `entrypoint`: show only the minimal run/apply command.
@@ -94,6 +96,7 @@ Edit `config.plugins` of `preset-code-delivery`, on the child row with `id: code
 | `dependency_policy` | `stdlib_first` | `stdlib_first`, `workspace_first`, or `any`. The plugin never installs packages itself. |
 | `verify_level` | `syntax` | `structure` (files), `syntax` (+ entry syntax), or `smoke` (+ approved smoke command returning 0). |
 | `smoke_timeout_seconds` | `45` (5–300) | Smoke command timeout; used only with `verify_level: smoke`. |
+| `require_code_computation` | `true` | Requires explicit `parameters`, a parameterized `debug_command`, and at least two `test_cases` (one overriding defaults). Under approval, the plugin runs the cases and checks stdout before issuing a receipt. Set `false` for the earlier file + syntax/smoke-only flow. |
 | `enforcement` | `gate` | `gate` runs the delivery check before normal turn close and steers corrections; `prompt` is instruction-only. |
 | `max_repair_attempts` | `2` (0–5) | Maximum logged delivery-check corrections per turn. After the cap the turn may close with an unresolved status. |
 | `exemptions` | all three | Allowed waiver reasons: `safety_warning`, `clarification_needed`, `user_requested_plain_text`; `[]` accepts none. |
@@ -102,7 +105,8 @@ Edit `config.plugins` of `preset-code-delivery`, on the child row with `id: code
 
 - The delivery check validates receipts/waivers and artifacts, **not** whether the final message contains only code or whether the task is semantically correct.
 - Waivers are declarations by the agent, not verified proof that an exemption truly applies.
-- `smoke` runs an agent-authored command and may have side effects. It requires approval and uses the current sandbox policy; it fails closed when approval or shell is unavailable.
+- `require_code_computation` executes submitted debug cases and may have side effects. `smoke` does the same. Both require approval, use the current sandbox policy, and fail closed when approval, shell, or sandbox enforcement is unavailable.
+- Expected stdout values in `test_cases` are submitted by the model. Multiple executed cases with an overridden parameter catch default-result hardcoding, but a wrong formula paired with wrong expectations can still pass. Independent tests and human review remain necessary.
 - Supported checks: Python via `python3`, JavaScript via `node --check`, TypeScript via Node's in-memory `stripTypeScriptTypes` (no JSX/TSX), Bash via `bash -n`. Python/JavaScript/Bash syntax checks need the `shell` service.
 - Artifact checks are local-only and reject absolute paths, files outside the session working directory (including symlink escapes), missing or empty files, and files over 1 MiB. A delivery has at most 32 files and 8 MiB total.
 - Subagents are not separately audited; whether they inherit the preset follows DSH composition rules.
@@ -110,7 +114,7 @@ Edit `config.plugins` of `preset-code-delivery`, on the child row with `id: code
 
 ## Development
 
-Run `npm test` or `node --test test/*.test.mjs` from this directory. Tests cover configuration, prompt generation, final-surface resolution, file boundaries, invalid submissions, Python/JavaScript/TypeScript syntax checks, waivers, the correction cap, smoke approval/failure paths, and persisted projection validation.
+Run `npm test` or `node --test test/*.test.mjs` from this directory. Tests cover configuration, prompt generation, final-surface resolution, file boundaries, invalid submissions, Python/JavaScript/TypeScript syntax checks, waivers, the correction cap, smoke approval/failure paths, strict computation rules (parameter/debug-command validation, multi-case execution, hardcoded-result rejection, approval denial), and persisted projection validation.
 
 ## License
 

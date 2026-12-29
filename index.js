@@ -70,6 +70,37 @@ const SUBMIT_PARAMETERS = {
       type: 'string',
       description: 'Required only when verify_level is smoke. A command run from the working directory that must exit 0; it should be safe to rerun and requires approval. Not run for lower verify levels.',
     },
+    parameters: {
+      type: 'array',
+      description: 'Required when require_code_computation is enabled: explicit key inputs with names, defaults, and optional descriptions. Every parameter must appear as a {name} placeholder in debug_command.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          name: { type: 'string', description: 'Identifier used as {name} in debug_command, e.g. a or b.' },
+          default: { oneOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }], description: 'Default value used for debugging.' },
+          description: { type: 'string', description: 'Optional description of what this parameter controls.' },
+        },
+        required: ['name', 'default'],
+      },
+    },
+    debug_command: {
+      type: 'string',
+      description: 'Required when require_code_computation is enabled: a command template with {name} placeholders that forwards every declared parameter to the code, e.g. python3 multiply.py --a {a} --b {b}.',
+    },
+    test_cases: {
+      type: 'array',
+      description: 'Required when require_code_computation is enabled: at least two debug cases. Each case runs debug_command with merged parameters and must exit 0 with exact expected stdout; at least one case must override a default parameter.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          parameters: { type: 'object', description: 'Overrides for this case as name → scalar value; omitted parameters use their defaults.' },
+          expect_stdout: { type: 'string', description: 'Expected stdout after trimming surrounding whitespace.' },
+        },
+        required: ['expect_stdout'],
+      },
+    },
   },
   required: ['form', 'entry', 'run'],
   additionalProperties: false,
@@ -90,11 +121,14 @@ const RECEIPT_OUTPUT_SCHEMA = {
     verifyLevel: { type: 'string', enum: ['structure', 'syntax', 'smoke'] },
     chatSurface: { type: 'string', enum: ['full_code', 'entrypoint'] },
     lineCount: { type: 'integer' },
+    parameterSummary: { type: 'string' },
+    debugCommand: { type: 'string' },
+    testCount: { type: 'integer' },
     message: { type: 'string' },
   },
   required: [
     'kind', 'version', 'id', 'form', 'entry', 'files', 'run', 'language',
-    'verifyLevel', 'chatSurface', 'lineCount', 'message',
+    'verifyLevel', 'chatSurface', 'lineCount', 'parameterSummary', 'debugCommand', 'testCount', 'message',
   ],
 }
 
@@ -135,11 +169,125 @@ function normalizeRelativePath(raw, field = 'entry') {
   return value
 }
 
+function isScalar(value) {
+  return typeof value === 'string'
+    || typeof value === 'boolean'
+    || (typeof value === 'number' && Number.isFinite(value))
+}
+
+const PARAMETER_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g
+
+/**
+ * Validate the strict computation contract: explicit parameters, a command
+ * template that forwards every parameter, and executable output assertions.
+ */
+function validateComputationArgs(args) {
+  if (!Array.isArray(args.parameters) || args.parameters.length === 0) {
+    throw new Error('当前策略 require_code_computation=true：parameters 必须是非空数组，显式暴露代码的关键输入及默认值。')
+  }
+  if (args.parameters.length > 20) throw new Error('parameters 最多声明 20 个参数。')
+
+  const defaults = new Map()
+  const parameters = []
+  for (const [index, parameter] of args.parameters.entries()) {
+    const label = `parameters[${index}]`
+    if (parameter === null || typeof parameter !== 'object' || Array.isArray(parameter)) {
+      throw new Error(`${label} 必须是对象，包含 name 和 default。`)
+    }
+    for (const key of Object.keys(parameter)) {
+      if (!['name', 'default', 'description'].includes(key)) throw new Error(`${label} 不接受字段 ${key}。`)
+    }
+    if (typeof parameter.name !== 'string' || !PARAMETER_NAME.test(parameter.name)) {
+      throw new Error(`${label}.name 必须是合法标识符（字母/下划线开头，仅含字母、数字、下划线），例如 a、b。`)
+    }
+    if (defaults.has(parameter.name)) throw new Error(`parameters 中参数名 ${parameter.name} 重复。`)
+    if (!Object.hasOwn(parameter, 'default') || !isScalar(parameter.default)) {
+      throw new Error(`${label}.default 必须是字符串、有限数字或布尔值。`)
+    }
+    if (parameter.description !== undefined && (typeof parameter.description !== 'string' || parameter.description.length > 300)) {
+      throw new Error(`${label}.description 必须是不超过 300 字符的字符串。`)
+    }
+    defaults.set(parameter.name, parameter.default)
+    parameters.push({
+      name: parameter.name,
+      default: parameter.default,
+      ...(parameter.description === undefined ? {} : { description: parameter.description }),
+    })
+  }
+
+  if (typeof args.debug_command !== 'string' || args.debug_command.trim() === '') {
+    throw new Error('当前策略 require_code_computation=true：debug_command 不能为空，必须是带 {name} 占位符的参数化命令。')
+  }
+  const debugCommand = args.debug_command.trim()
+  if (debugCommand.length > MAX_SMOKE_LENGTH) throw new Error(`debug_command 过长（最多 ${MAX_SMOKE_LENGTH} 个字符）。`)
+
+  const referenced = new Set()
+  for (const match of debugCommand.matchAll(PLACEHOLDER)) {
+    const name = match[1]
+    if (!defaults.has(name)) throw new Error(`debug_command 使用了未声明的参数占位符 {${name}}。`)
+    referenced.add(name)
+  }
+  for (const name of defaults.keys()) {
+    if (!referenced.has(name)) throw new Error(`debug_command 必须使用每个已声明参数的占位符；缺少 {${name}}。`)
+  }
+
+  if (!Array.isArray(args.test_cases) || args.test_cases.length < 2) {
+    throw new Error('当前策略 require_code_computation=true：test_cases 至少需要两组用例，其中至少一组必须覆盖默认参数。')
+  }
+  if (args.test_cases.length > 10) throw new Error('test_cases 最多 10 组。')
+
+  const testCases = []
+  let hasOverride = false
+  for (const [index, testCase] of args.test_cases.entries()) {
+    const label = `test_cases[${index}]`
+    if (testCase === null || typeof testCase !== 'object' || Array.isArray(testCase)) {
+      throw new Error(`${label} 必须是对象，包含 parameters（可选）和 expect_stdout。`)
+    }
+    for (const key of Object.keys(testCase)) {
+      if (!['parameters', 'expect_stdout'].includes(key)) throw new Error(`${label} 不接受字段 ${key}。`)
+    }
+    if (typeof testCase.expect_stdout !== 'string' || testCase.expect_stdout.trim() === '') {
+      throw new Error(`${label}.expect_stdout 必须是非空字符串；插件会用实际 stdout 与它比对。`)
+    }
+
+    const overrides = {}
+    if (testCase.parameters !== undefined) {
+      if (testCase.parameters === null || typeof testCase.parameters !== 'object' || Array.isArray(testCase.parameters)) {
+        throw new Error(`${label}.parameters 必须是 name → 标量值的对象。`)
+      }
+      for (const [name, value] of Object.entries(testCase.parameters)) {
+        if (!defaults.has(name)) throw new Error(`${label}.parameters 包含未声明的参数 ${name}。`)
+        if (!isScalar(value)) throw new Error(`${label}.parameters.${name} 必须是字符串、有限数字或布尔值。`)
+        overrides[name] = value
+        if (value !== defaults.get(name)) hasOverride = true
+      }
+    }
+    testCases.push({
+      overrides,
+      merged: { ...Object.fromEntries(defaults), ...overrides },
+      expectStdout: testCase.expect_stdout,
+    })
+  }
+  if (!hasOverride) {
+    throw new Error('test_cases 至少要有一组覆盖默认参数（例如把 b=66 改为 b=67），否则无法验证代码真的根据参数计算，而不是硬编码默认结果。')
+  }
+
+  return {
+    parameters,
+    defaults: Object.fromEntries(defaults),
+    debugCommand,
+    testCases,
+    parameterSummary: parameters.map(parameter => `${parameter.name}=${String(parameter.default)}`).join(', '),
+    testCount: testCases.length,
+  }
+}
+
 function validateSubmitArgs(args, config) {
   if (args === null || typeof args !== 'object' || Array.isArray(args)) {
     throw new Error('code_delivery_submit 参数必须是一个对象。')
   }
-  const allowedKeys = new Set(['form', 'entry', 'run', 'files', 'smoke_command'])
+  const allowedKeys = new Set(['form', 'entry', 'run', 'files', 'smoke_command', 'parameters', 'debug_command', 'test_cases'])
   for (const key of Object.keys(args)) {
     if (!allowedKeys.has(key)) throw new Error(`code_delivery_submit 不接受参数 ${key}。`)
   }
@@ -181,7 +329,18 @@ function validateSubmitArgs(args, config) {
   }
   if (files.length > MAX_FILES) throw new Error(`entry 加 files 后超过 ${MAX_FILES} 个文件。`)
 
-  return { form: args.form, entry, files, run, smokeCommand }
+  const computation = config.require_code_computation
+    ? validateComputationArgs(args)
+    : {
+        parameters: [],
+        defaults: {},
+        debugCommand: '',
+        testCases: [],
+        parameterSummary: '',
+        testCount: 0,
+      }
+
+  return { form: args.form, entry, files, run, smokeCommand, computation }
 }
 
 function validateWaiveArgs(args, config) {
@@ -348,6 +507,75 @@ async function verifySmoke(ctx, exec, { smokeCommand, cwd, timeoutMs }) {
   if (!shellSuccess(result)) throw new Error(describeShellFailure('smoke 校验', result))
 }
 
+function renderDebugCommand(template, values) {
+  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name) => shellQuote(String(values[name])))
+}
+
+function normalizeStdout(text) {
+  return String(text ?? '').replace(/\r\n/g, '\n').trim()
+}
+
+function formatParameterValues(values) {
+  return Object.entries(values).map(([name, value]) => `${name}=${JSON.stringify(value)}`).join(', ')
+}
+
+/**
+ * Execute the submitted parameterized debug cases under one approval and
+ * compare their actual stdout with the declared expectations.
+ */
+async function verifyDebugCases(ctx, config, exec, { cwd, computation }) {
+  const approval = typeof ctx.get === 'function' ? ctx.get('approval') : undefined
+  if (approval === undefined) {
+    throw new Error('require_code_computation=true 需要审批服务来运行参数化调试用例，但当前组合没有 approval 服务；已失败关闭，未执行用例。可关闭 require_code_computation 或补齐审批能力。')
+  }
+  const preview = renderDebugCommand(computation.debugCommand, computation.defaults)
+  const outcome = await approval.request({
+    agent: exec.agent,
+    toolName: 'code_delivery_submit',
+    callId: exec.callId,
+    reason: `运行代码交付的调试用例（共 ${computation.testCount} 组，可能产生副作用）：${clip(preview, 800)}`,
+    displayReason: {
+      en: 'Run the submitted parameterized debug cases to verify the code computes the expected outputs. The commands may change files or use network within the current sandbox.',
+      zh: '运行代码交付提交的参数化调试用例，验证代码是否真的按参数计算出预期输出；命令可能在当前沙箱内写入文件或访问网络。',
+    },
+    signal: exec.signal,
+  })
+  if (outcome !== 'allowed-once') {
+    const detail = outcome === 'unavailable'
+      ? '当前没有可用的审批回答者'
+      : outcome === 'rejected'
+        ? '用户拒绝了调试用例'
+        : '审批请求被取消'
+    throw new Error(`参数化调试用例未获批准（${outcome}）：${detail}。代码交付未通过验收，未执行调试用例。`)
+  }
+
+  for (const [index, testCase] of computation.testCases.entries()) {
+    const label = `调试用例 ${index + 1}/${computation.testCount}`
+    const command = renderDebugCommand(computation.debugCommand, testCase.merged)
+    const result = await runShell(ctx, exec, {
+      command,
+      cwd,
+      timeoutMs: config.smoke_timeout_seconds * 1000,
+      label,
+    })
+    const parameterText = formatParameterValues(testCase.merged)
+    if (!shellSuccess(result)) {
+      throw new Error(`${describeShellFailure(label, result)}\n参数：${parameterText}\n命令：${command}`)
+    }
+    const expected = normalizeStdout(testCase.expectStdout)
+    const actual = normalizeStdout(result.stdout?.text)
+    if (actual !== expected) {
+      const stderr = typeof result.stderr?.text === 'string' ? result.stderr.text.trim() : ''
+      throw new Error(
+        `${label} 输出不匹配。\n参数：${parameterText}\n命令：${command}\n`
+        + `期望 stdout：${JSON.stringify(clip(expected, 800))}\n实际 stdout：${JSON.stringify(clip(actual, 800))}`
+        + (stderr === '' ? '' : `\nstderr：${clip(stderr, 600)}`)
+        + '\n请检查公式、参数或测试期望；不要用硬编码结果蒙混过关。',
+      )
+    }
+  }
+}
+
 async function inspectEntryFile(ctx, { cwd, rootTarget, file, signal }) {
   const target = await ctx.fs.resolve(file, { cwd, signal })
   if (!ctx.fs.contains(rootTarget, target)) {
@@ -417,6 +645,12 @@ async function acceptDelivery(ctx, config, args, exec) {
       cwd,
     })
   }
+  if (config.require_code_computation) {
+    await verifyDebugCases(ctx, config, exec, {
+      cwd,
+      computation: args.computation,
+    })
+  }
   if (config.verify_level === 'smoke') {
     await verifySmoke(ctx, exec, {
       smokeCommand: args.smokeCommand,
@@ -437,6 +671,9 @@ async function acceptDelivery(ctx, config, args, exec) {
     verifyLevel: config.verify_level,
     chatSurface,
     lineCount,
+    parameterSummary: args.computation.parameterSummary,
+    debugCommand: args.computation.debugCommand,
+    testCount: args.computation.testCount,
   }
   receipt.message = generateReceiptMessage(config, receipt)
   return receipt
@@ -464,6 +701,8 @@ function createSubmitTool(ctx, config) {
     description:
       'Validate and register this turn\'s code delivery in 靠谱模式 (Reliable Mode). Call it after writing the real files and before the final reply. '
       + 'Success returns an auditable receipt and the resolved final chat surface; failure returns an actionable error. '
+      + 'When require_code_computation is enabled, you must expose explicit parameters, provide a parameterized debug_command and at least two test_cases; '
+      + 'the plugin executes them under approval and only accepts outputs that match. '
       + 'If an allowed exemption applies instead, use code_delivery_waive rather than this tool.',
     parameters: SUBMIT_PARAMETERS,
     output: {
@@ -556,6 +795,9 @@ function describeCurrentTurn(state, config) {
   const receipt = state.receipts.at(-1)
   if (receipt !== undefined) {
     lines.push(`- 最近回执：${receipt.id}；入口 ${receipt.entry}；校验 ${receipt.verifyLevel}；建议最终形态 ${receipt.chatSurface}；代码行数 ${receipt.lineCount}`)
+    if (receipt.testCount > 0) {
+      lines.push(`- 参数与调试：${receipt.parameterSummary}；${receipt.testCount} 组调试用例通过；命令模板 ${receipt.debugCommand}`)
+    }
   }
   const waiver = state.waivers.at(-1)
   if (waiver !== undefined) lines.push(`- 最近豁免：${waiver.id}；原因 ${waiver.reason}`)

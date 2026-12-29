@@ -1,9 +1,9 @@
 {
   "name": "dsh-reliable-mode",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "靠谱模式 (Reliable Mode) agent preset with configurable validation, log-backed receipts, and a turn-end delivery check.",
+  "description": "靠谱模式 (Reliable Mode) agent preset: code-backed computation with explicit parameters, executable debug cases, log-backed receipts, and a delivery check.",
     "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
